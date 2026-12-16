@@ -9,8 +9,14 @@ dependencies = [
     "matplotlib>=3.9.0",
     "pyod>=3.6.6",
     "scikit-learn>=1.6.0",
+    "torch-geometric>=2.8.1",
 ]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.4.0",
+]
