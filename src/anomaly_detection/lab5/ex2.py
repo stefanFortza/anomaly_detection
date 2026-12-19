@@ -1,68 +1,87 @@
+# %%
+import matplotlib.pyplot as pyplot
 import numpy as np
+import pyod
 import scipy
-import sklearn
-import sklearn.datasets
+from matplotlib.figure import Figure
 from numpy.typing import NDArray
-from pyod.models.base import BaseDetector
+from pyod.models.kpca import KPCA
+from pyod.models.pca import PCA
 from sklearn.metrics import balanced_accuracy_score
-from sklearn.model_selection import GridSearchCV, train_test_split
-from sklearn.svm import OneClassSVM
+from sklearn.model_selection import train_test_split
+
+# %%
+
+data = scipy.io.loadmat("shuttle.mat")
+X = data["X"]
+y = data["y"].ravel()
 
 
-def fit_and_get_scores(
-    model: BaseDetector, X: NDArray[np.float64], y: NDArray[np.int_]
-) -> NDArray[np.float64]:
-    model.fit(X, y)
-    return model.decision_function(X)
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.6, random_state=42
+)
+
+# around 7% of the data is anomalous
+contamination = np.sum(y_train) / len(y_train)
+
+X_norm, X_test_norm = pyod.utils.standardizer(X_train, X_test)
+# y_train = np.where(y_train == 0, 1, -1)
+# y_test = np.where(y_test == 0, 1, -1)
 
 
-def run():
-    data = scipy.io.loadmat("src/anomaly_detection/lab2/cardio.mat")
-    X = data["X"]
-    y = data["y"].ravel()
-
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.6, random_state=42
-    )
-
-    contamination = np.sum(y_train == 1) / len(y_train)
-
-    y_train = np.where(y_train == 0, 1, -1)
-    y_test = np.where(y_test == 0, 1, -1)
-
-    pipe = sklearn.pipeline.Pipeline(
-        [
-            ("scaler", sklearn.preprocessing.StandardScaler()),
-            ("svm", OneClassSVM()),
-        ]
-    )
-
-    clf = GridSearchCV(
-        estimator=pipe,
-        param_grid=[
-            {
-                "svm__kernel": ["rbf", "poly", "sigmoid"],
-                "svm__gamma": ["scale", "auto", 0.001, 0.01, 0.1, 1],
-                "svm__nu": [0.01, 0.05, contamination, 0.1, 0.2, 0.5],
-            },
-            {
-                "svm__kernel": ["linear"],
-                "svm__nu": [0.01, 0.05, contamination, 0.1, 0.2, 0.5],
-            },
-        ],
-        scoring="balanced_accuracy",
-    )
-
-    clf = clf.fit(X_train, y_train)
-
-    y_test_pred: np.ndarray = clf.predict(X_test)
-
-    ba_test: np.float64 = balanced_accuracy_score(y_test, y_test_pred)
-
-    print("Best parameters:", clf.best_params_)
-    print(f"Best CV Balanced Accuracy:   {clf.best_score_:.4f}")
-    print(f"Test Balanced Accuracy:      {ba_test:.4f}")
+clf = PCA(contamination=contamination)
+clf.fit(X_norm)
 
 
-if __name__ == "__main__":
-    run()
+# %%
+def plot_cum_var_step(cum_var: NDArray[np.float64], fig: Figure):
+    ax = fig.add_subplot(1, 1, 1)
+    ax.step(range(1, len(cum_var) + 1), cum_var, where="mid", color="blue")
+    ax.set_xlabel("Number of Principal Components")
+    ax.set_ylabel("Cumulative Explained Variance Ratio")
+    ax.set_title("Cumulative Explained Variance by PCA")
+    ax.grid()
+
+
+cum_var: np.ndarray = np.cumsum(clf.explained_variance_) / np.sum(
+    clf.explained_variance_
+)
+
+fig = pyplot.figure(figsize=(10, 5))
+plot_cum_var_step(cum_var, fig)
+pyplot.show()
+
+# %%
+
+y_pred = clf.predict(X_test_norm)
+
+ba_train = balanced_accuracy_score(y_train, clf.labels_)
+ba_test = balanced_accuracy_score(y_test, y_pred)
+
+balanced_accuracy_scores = {"train": ba_train, "test": ba_test}
+print(f"Balanced Accuracy Score: {balanced_accuracy_scores}")
+# %%
+
+X_train_kpca, _, y_train_kpca, _ = train_test_split(
+    X_norm,
+    y_train,
+    train_size=3000,
+    stratify=y_train,
+    random_state=42,
+)
+
+
+X_norm, X_test_norm = pyod.utils.standardizer(X_train_kpca, X_test)
+
+clf_kpca = KPCA(contamination=contamination)
+clf_kpca.fit(X_norm)
+
+# %%
+y_pred_kpca = clf_kpca.predict(X_test_norm)
+
+# %%
+ba_train_kpca = balanced_accuracy_score(y_train_kpca, clf_kpca.labels_)
+ba_test_kpca = balanced_accuracy_score(y_test, y_pred_kpca)
+
+balanced_accuracy_scores_kpca = {"train": ba_train_kpca, "test": ba_test_kpca}
+print(f"Balanced Accuracy Score: {balanced_accuracy_scores_kpca}")
