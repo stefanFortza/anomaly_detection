@@ -1,84 +1,143 @@
-# %%
+# %% Importuri și funcții de bază
+from pathlib import Path
+
 import networkx as nx
 import numpy as np
-import numpy.random
 from sklearn.linear_model import LinearRegression
+from sklearn.neighbors import LocalOutlierFactor
+from sklearn.preprocessing import MinMaxScaler
 
-# %%
+
+def load_weighted_graph(filepath: str | Path) -> nx.Graph:
+    edges = np.loadtxt(filepath, dtype=np.int64, max_rows=1500)
+    if edges.ndim == 1:
+        edges = edges.reshape(1, -1)
+
+    undirected_edges = np.sort(edges, axis=1)
+    unique_edges, counts = np.unique(undirected_edges, axis=0, return_counts=True)
+
+    graph = nx.Graph()
+    graph.add_weighted_edges_from(
+        zip(unique_edges[:, 0].tolist(), unique_edges[:, 1].tolist(), counts.tolist())
+    )
+    return graph
 
 
-def store_egonet_features(G: nx.Graph) -> None:
+def extract_egonet_features(G: nx.Graph) -> None:
     nodes = list(G.nodes())
-    A = nx.to_scipy_sparse_array(
+    adjacency = nx.to_scipy_sparse_array(
         G, nodelist=nodes, weight="weight", format="csr", dtype=np.float64
     )
 
-    indptr = A.indptr
-    indices = A.indices
-    node_attrs = {}
+    node_attributes: dict[int, dict[str, int | float]] = {}
 
-    for i, node in enumerate(nodes):
-        nbrs = indices[indptr[i] : indptr[i + 1]]
-        nbrs_no_self = nbrs[nbrs != i]
-        n_i = len(nbrs_no_self)
+    for index, node in enumerate(nodes):
+        start, end = adjacency.indptr[index], adjacency.indptr[index + 1]
+        neighbors = adjacency.indices[start:end]
+        neighbors = neighbors[neighbors != index]
+        ego_nodes = np.append(neighbors, index)
 
-        ego_nodes = np.append(nbrs_no_self, i)
+        ego_adjacency = adjacency[ego_nodes][:, ego_nodes].toarray()
 
-        sub_adj = A[ego_nodes][:, ego_nodes].toarray()
+        diagonal_edges = np.count_nonzero(np.diag(ego_adjacency))
+        off_diagonal_edges = (np.count_nonzero(ego_adjacency) - diagonal_edges) // 2
+        e_i = int(diagonal_edges + off_diagonal_edges)
 
-        # self loops
-        diag_sum_edges = np.count_nonzero(np.diag(sub_adj))
-        # the rest of the edges
-        off_diag_edges = (np.count_nonzero(sub_adj) - diag_sum_edges) // 2
-        e_i = int(diag_sum_edges + off_diag_edges)
-
-        diag_sum_w = np.trace(sub_adj)
-        off_diag_w = (np.sum(sub_adj) - diag_sum_w) / 2.0
-        w_i = float(diag_sum_w + off_diag_w)
+        diagonal_weight = float(np.trace(ego_adjacency))
+        off_diagonal_weight = (float(ego_adjacency.sum()) - diagonal_weight) / 2.0
+        w_i = diagonal_weight + off_diagonal_weight
 
         if e_i == 0:
             lambda_w = 0.0
         else:
-            vals, _ = np.linalg.eigh(sub_adj)
-            lambda_w = float(vals[-1])
+            eigenvalues, _ = np.linalg.eigh(ego_adjacency)
+            lambda_w = float(eigenvalues[-1])
 
-        node_attrs[node] = {
-            "Ni": int(n_i),
+        node_attributes[node] = {
+            "Ni": len(neighbors),
             "Ei": e_i,
             "Wi": w_i,
             "lambda_w": lambda_w,
         }
 
-    nx.set_node_attributes(G, node_attrs)
+    nx.set_node_attributes(G, node_attributes)
 
 
-def run():
-    data = np.loadtxt("src/anomaly_detection/lab6/ca-AstroPh.txt", dtype=int)
-    print(data.shape)
+def compute_oddball_scores(G: nx.Graph) -> dict[int, float]:
+    nodes = list(G.nodes())
+    neighbor_counts = np.array([G.nodes[n]["Ni"] for n in nodes], dtype=np.float64)
+    edge_counts = np.array([G.nodes[n]["Ei"] for n in nodes], dtype=np.float64)
 
-    G = nx.Graph()
-    for u, v in data.tolist():
-        if G.has_edge(u, v):
-            G[u][v]["weight"] += 1
-        else:
-            G.add_edge(u, v, weight=1)
+    valid_mask = (neighbor_counts > 0) & (edge_counts > 0)
+    scores = np.zeros(len(nodes), dtype=np.float64)
 
-    store_egonet_features(G)
+    log_x = np.log(neighbor_counts[valid_mask]).reshape(-1, 1)
+    log_y = np.log(edge_counts[valid_mask])
 
-    N: dict[int, int] = nx.get_node_attributes(G, "Ni")
-    neighbors = np.array(list(N.values()))
-    neighbors = neighbors.reshape((-1, 1))
-    neighbors = np.log(neighbors)
+    model = LinearRegression().fit(log_x, log_y)
+    predicted_edge_counts = np.exp(model.predict(log_x)).ravel()
 
-    E: dict[int, int] = nx.get_node_attributes(G, "Ei")
-    edge_count = np.array(list(E.values()))
-    edge_count = edge_count.reshape((-1, 1))
-    edge_count = np.log(edge_count)
+    valid_edges = edge_counts[valid_mask]
+    numerator = np.maximum(valid_edges, predicted_edge_counts)
+    denominator = np.minimum(valid_edges, predicted_edge_counts)
+    ratio = np.divide(
+        numerator,
+        denominator,
+        out=np.zeros_like(numerator),
+        where=denominator != 0,
+    )
+    scores[valid_mask] = ratio * np.log(
+        np.abs(valid_edges - predicted_edge_counts) + 1.0
+    )
 
-    model = LinearRegression()
-    model.fit(neighbors, edge_count)
-    print(model.coef_)
+    return {int(node): float(score) for node, score in zip(nodes, scores, strict=True)}
 
 
-if __name__ == "__main__":
-    run()
+# %%
+DATA_PATH = Path("ca-AstroPh.txt")
+graph = load_weighted_graph(DATA_PATH)
+print(f"Nodes: {len(graph.nodes())}, Edges: {len(graph.edges())}")
+
+# %%
+extract_egonet_features(graph)
+
+# %%
+scores = compute_oddball_scores(graph)
+sorted_anomalies = sorted(scores.items(), key=lambda x: x[1], reverse=True)
+top_10_nodes = {node for node, _ in sorted_anomalies[:10]}
+
+for rank, (node, score) in enumerate(sorted_anomalies[:10], start=1):
+    print(f"{rank:2d}. Nod {node}: {score:.4f}")
+
+# %% 3.
+node_colors = ["red" if node in top_10_nodes else "blue" for node in graph.nodes()]
+nx.draw(graph, node_color=node_colors)
+
+# %% 4.
+
+lof = LocalOutlierFactor(n_neighbors=20, contamination=0.1)
+
+nodes = list(graph.nodes())
+neighbor_counts = np.array([graph.nodes[n]["Ni"] for n in nodes], dtype=np.float64)
+edge_counts = np.array([graph.nodes[n]["Ei"] for n in nodes], dtype=np.float64)
+features = np.column_stack((neighbor_counts, edge_counts))
+
+lof.fit(features)
+
+scaler = MinMaxScaler()
+oddball_scores = np.array([scores[n] for n in nodes])
+lof_scores = -lof.negative_outlier_factor_
+norm_oddball = scaler.fit_transform(oddball_scores.reshape(-1, 1)).ravel()
+norm_lof = scaler.fit_transform(lof_scores.reshape(-1, 1)).ravel()
+
+final_scores = norm_oddball + norm_lof
+
+final_scores_dict = {node: score for node, score in zip(nodes, final_scores)}
+sorted_anomalies = sorted(final_scores_dict.items(), key=lambda x: x[1], reverse=True)
+top_10_nodes = {node for node, _ in sorted_anomalies[:10]}
+
+for rank, (node, score) in enumerate(sorted_anomalies[:10], start=1):
+    print(f"{rank:2d}. Nod {node}: {score:.4f}")
+
+node_colors = ["red" if node in top_10_nodes else "blue" for node in graph.nodes()]
+nx.draw(graph, node_color=node_colors)

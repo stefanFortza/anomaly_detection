@@ -1,3 +1,4 @@
+# %%
 import numpy as np
 import scipy.io
 from numpy.typing import NDArray
@@ -9,6 +10,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.svm import OneClassSVM
 
 
+# %% Funcții ajutătoare
 def fit_and_print_scores(
     X_train: NDArray[np.float64],
     X_test: NDArray[np.float64],
@@ -31,7 +33,8 @@ def fit_and_print_scores(
     print(f"  AUC:               {roc_auc_score(y_test, anomaly_scores):.4f}\n")
 
 
-def run():
+# %% Încărcarea și pregătirea datelor
+def load_data():
     data = scipy.io.loadmat("src/anomaly_detection/lab4/shuttle.mat")
     X = data["X"]
     y = data["y"].ravel()
@@ -45,7 +48,12 @@ def run():
     X_train = standard_scaler.fit_transform(X_train)
     X_test = standard_scaler.transform(X_test)
 
-    models = [
+    return X_train, X_test, y_test, contamination
+
+
+# %% Definirea modelelor
+def build_models(contamination, n_features):
+    return [
         (
             "OneClassSVM (RBF)",
             OneClassSVM(kernel="rbf", gamma="auto", nu=contamination),
@@ -53,7 +61,7 @@ def run():
         (
             "DeepSVDD [64, 32]",
             DeepSVDD(
-                n_features=X_train.shape[1],
+                n_features=n_features,
                 use_ae=False,
                 hidden_neurons=[64, 32],
                 hidden_activation="relu",
@@ -70,7 +78,7 @@ def run():
         (
             "DeepSVDD [32, 16]",
             DeepSVDD(
-                n_features=X_train.shape[1],
+                n_features=n_features,
                 use_ae=False,
                 hidden_neurons=[32, 16],
                 hidden_activation="relu",
@@ -86,9 +94,30 @@ def run():
         ),
     ]
 
+
+# %% Antrenare și evaluare
+def evaluate_models(models, X_train, X_test, y_test):
     for label, model in models:
         fit_and_print_scores(X_train, X_test, y_test, model, label=label)
 
 
+# %% Rulare completă
+def run():
+    X_train, X_test, y_test, contamination = load_data()
+    models = build_models(contamination, X_train.shape[1])
+    evaluate_models(models, X_train, X_test, y_test)
+
+
+# %% Celule interactive: încarcă datele
 if __name__ == "__main__":
-    run()
+    X_train, X_test, y_test, contamination = load_data()
+
+
+# %% Celule interactive: construiește modelele
+if __name__ == "__main__":
+    models = build_models(contamination, X_train.shape[1])
+
+
+# %% Celule interactive: antrenează și afișează rezultatele
+if __name__ == "__main__":
+    evaluate_models(models, X_train, X_test, y_test)

@@ -1,3 +1,4 @@
+import socket
 from typing import cast
 
 import numpy as np
@@ -6,6 +7,7 @@ import sklearn
 import sklearn.datasets
 from matplotlib import pyplot
 from matplotlib.figure import Figure
+from mpmath import ei
 from numpy.typing import NDArray
 from pyod.models.deep_svdd import DeepSVDD
 from pyod.models.ocsvm import OCSVM
@@ -56,19 +58,56 @@ def run():
     covariance_matrix = np.cov(data, rowvar=False)
     eigenvalues, eigenvectors = np.linalg.eigh(covariance_matrix)
 
-    eigenvalues = eigenvalues[::-1]
+    idx = np.argsort(eigenvalues)[::-1]
+    eigenvalues = eigenvalues[idx]
+    eigenvectors = eigenvectors[:, idx]
     cum_var = np.cumsum(eigenvalues) / np.sum(eigenvalues)
 
-    plot_cum_var_step(cum_var, fig)
+    # plot_cum_var_step(cum_var, fig)
     plot_eign_variances_bar(eigenvalues, fig)
 
-    data_transformed = data @ eigenvalues.reshape(-1, 1)
+    data_transformed = data @ eigenvectors
 
     delta_inv_sqrt_eigenvalues = np.diag(np.sqrt(eigenvalues ** (-1)))
     data_normalized = data_transformed @ delta_inv_sqrt_eigenvalues
-    print("Normalized Data Shape:", data_normalized)
+    print("Normalized Data Shape:", data_normalized.shape)
 
-    # pyplot.show()
+    third_component = data_normalized[:, 2]
+    data_center = np.mean(third_component)
+    anomaly_scores = np.abs(third_component - data_center)
+
+    contamination = 0.1
+    predicitons = anomaly_scores > np.quantile(anomaly_scores, 1 - contamination)
+
+    ax = fig.add_subplot(2, 2, 4, projection="3d")
+
+    inliers = data_normalized[~predicitons]
+    outliers = data_normalized[predicitons]
+
+    ax.scatter(inliers[:, 0], inliers[:, 1], inliers[:, 2], c="blue", label="Inliers")
+    ax.scatter(
+        outliers[:, 0], outliers[:, 1], outliers[:, 2], c="red", label="Outliers"
+    )
+    ax.set_xlabel("X-axis")
+    ax.set_ylabel("Y-axis")
+    ax.set_title("3D Scatter Plot of Multivariate Normal Distribution")
+    ax.legend(["Data Points"])
+
+    anomaly_scores_v2 = np.sum(data_normalized**2, axis=1)
+    predicitons = anomaly_scores_v2 > np.quantile(anomaly_scores_v2, 1 - contamination)
+
+    inliers = data_normalized[~predicitons]
+    outliers = data_normalized[predicitons]
+    print(outliers)
+
+    ax = fig.add_subplot(2, 2, 2, projection="3d")
+
+    ax.scatter(inliers[:, 0], inliers[:, 1], inliers[:, 2], c="blue", label="Inliers")
+    ax.scatter(
+        outliers[:, 0], outliers[:, 1], outliers[:, 2], c="red", label="Outliers"
+    )
+
+    pyplot.show()
 
 
 if __name__ == "__main__":
